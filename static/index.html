@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ShelfSpot · Find a product in the store</title>
+  <meta name="description" content="Search a supermarket branch and get the aisle, rack, shelf and walking directions.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='4' fill='%23176B52'/></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+  <style>
+    :root { --green:#176B52; --sage:#A8C3A0; --orange:#F4A261; --bg:#F7F8F4; --ink:#263238; --line:#E2E7DE; --muted:#5C6B70; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 Figtree, system-ui, sans-serif; }
+    h1, h2 { font-family: Fraunces, Georgia, serif; font-weight:600; margin:0; letter-spacing:-.01em; }
+    .wrap { max-width:1120px; margin:0 auto; padding:20px 16px 56px; }
+    header { display:flex; justify-content:space-between; align-items:center; gap:12px; padding-bottom:18px; flex-wrap:wrap; }
+    .brand { font-family:Fraunces, Georgia, serif; font-size:26px; color:var(--green); }
+    .muted { color:var(--muted); font-size:14px; margin:4px 0; }
+    .bento { display:grid; gap:14px; grid-template-columns:1fr; }
+    .card { background:#fff; border:1px solid var(--line); border-radius:20px; padding:18px; }
+    .search { display:grid; gap:10px; }
+    input, select { font:inherit; width:100%; padding:12px 14px; border:1px solid var(--line); border-radius:12px; background:#fff; color:var(--ink); }
+    input:focus-visible, select:focus-visible, button:focus-visible { outline:3px solid var(--sage); outline-offset:2px; }
+    button { font:inherit; background:var(--green); color:#fff; border:0; border-radius:12px; padding:10px 14px; cursor:pointer; }
+    button.ghost { background:transparent; color:var(--green); border:1px solid var(--line); margin-left:6px; }
+    .results { display:grid; gap:14px; grid-template-columns:1fr; }
+    .tile h2 { font-size:20px; }
+    .loc { margin:10px 0 2px; font-weight:600; }
+    .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; background:#9AA5A9; }
+    .in_stock { background:var(--green); } .low_stock { background:var(--orange); } .out_of_stock { background:#B3261E; }
+    #map { margin:10px 0; }
+    #map svg { width:100%; height:auto; background:#FBFCF9; border-radius:14px; }
+    #map text { font:12px Figtree, sans-serif; fill:var(--ink); }
+    ol.steps { padding-left:20px; margin:8px 0; } ol.steps li { margin:4px 0; }
+    @media (min-width:600px) { .search { grid-template-columns:1fr 2fr; } .results { grid-template-columns:1fr 1fr; } .feature { grid-column:1 / -1; } }
+    @media (min-width:860px) {
+      .bento { grid-template-columns:repeat(3, 1fr); }
+      .span-2 { grid-column:span 2; }
+      .map { grid-column:3; grid-row:span 2; align-self:start; position:sticky; top:16px; }
+    }
+    @media (prefers-reduced-motion:reduce) { * { transition:none !important; scroll-behavior:auto !important; } }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <div class="brand">ShelfSpot</div>
+      <p class="muted">Demo data. Supermarkets and shelf locations are fictional.</p>
+    </header>
+
+    <div class="bento">
+      <section class="card span-2" aria-labelledby="find">
+        <h1 id="find" style="font-size:30px">Find a product</h1>
+        <p class="muted">Choose a branch, then search by name, brand, category or barcode.</p>
+        <div class="search" style="margin-top:12px">
+          <label class="sr-only" for="branch" hidden>Branch</label>
+          <select id="branch" aria-label="Branch"></select>
+          <input id="q" type="search" placeholder="Try “toothpaste”, “Maggi” or “Snacks”" aria-label="Search products">
+        </div>
+      </section>
+
+      <aside class="card map" id="mapCard" aria-labelledby="route">
+        <h2 id="route" style="font-size:22px">Walking route</h2>
+        <div id="map"></div>
+        <ol class="steps" id="steps"></ol>
+        <p class="muted" id="routeNote">Select Show route on a product to see the way from the entrance.</p>
+      </aside>
+
+      <div class="results span-2" id="results" aria-live="polite"></div>
+    </div>
+  </main>
+
+  <script>
+    const $ = (s) => document.querySelector(s);
+    const state = { branchId: null, mapCache: {} };
+
+    function h(tag, attrs = {}, ...kids) {
+      const e = document.createElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === "text") e.textContent = v;
+        else if (k === "class") e.className = v;
+        else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+        else e.setAttribute(k, v);
+      }
+      kids.forEach((c) => e.append(c));
+      return e;
+    }
+    function el(name, attrs) {
+      const e = document.createElementNS("http://www.w3.org/2000/svg", name);
+      for (const k in attrs) e.setAttribute(k, attrs[k]);
+      return e;
+    }
+    const LABELS = { in_stock: "In stock", low_stock: "Low stock", out_of_stock: "Out of stock", unknown: "Availability unknown" };
+    const fmt = (iso) => (iso ? new Date(iso).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "unknown");
+    const debounce = (fn, ms) => { let t; return () => { clearTimeout(t); t = setTimeout(fn, ms); }; };
+
+    async function api(path, opts) {
+      const r = await fetch(path, opts);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || `Request failed (${r.status})`);
+      return data;
+    }
+
+    function tile(p, feature) {
+      return h("article", { class: "card tile" + (feature ? " feature" : "") },
+        h("h2", { text: p.name }),
+        h("p", { class: "muted", text: `${p.brand} · ${p.category} · ₹${p.price}` }),
+        h("p", { class: "loc", text: `Aisle ${p.aisle} · Rack ${p.rack} · Shelf ${p.shelf}${p.position ? " · " + p.position : ""}` }),
+        h("p", { class: "muted" }, h("span", { class: "dot " + p.availability }), LABELS[p.availability] || p.availability),
+        h("p", { class: "muted", text: `Last updated ${fmt(p.updated_at)} · ${p.supermarket}, ${p.branch}` }),
+        h("div", {},
+          h("button", { text: "Show route", onclick: () => showRoute(p.placement_id) }),
+          h("button", { class: "ghost", text: "Report a problem", onclick: () => report(p.placement_id) })),
+      );
+    }
+
+    async function runSearch() {
+      const q = $("#q").value.trim();
+      const box = $("#results");
+      try {
+        const items = await api(`/api/search?q=${encodeURIComponent(q)}&branch_id=${state.branchId}`);
+        if (!items.length) {
+          box.replaceChildren(h("div", { class: "card feature", text: "No products match. Try a shorter word, a brand, or a category such as “Snacks”." }));
+          return;
+        }
+        box.replaceChildren(...items.map((p, i) => tile(p, i === 0 && items.length > 2)));
+      } catch (e) {
+        box.replaceChildren(h("div", { class: "card feature", text: e.message }));
+      }
+    }
+
+    async function loadMap() {
+      if (!state.mapCache[state.branchId]) state.mapCache[state.branchId] = await api(`/api/branches/${state.branchId}/map`);
+      return state.mapCache[state.branchId];
+    }
+
+    function drawMap(map, pathIds = []) {
+      const byId = Object.fromEntries(map.nodes.map((n) => [n.id, n]));
+      const svg = el("svg", { viewBox: "0 0 520 420", role: "img", "aria-label": `Floor map of ${map.branch}` });
+      map.edges.forEach((e) => {
+        const a = byId[e.a], b = byId[e.b];
+        svg.append(el("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: "#E2E7DE", "stroke-width": 22, "stroke-linecap": "round" }));
+      });
+      if (pathIds.length > 1) {
+        svg.append(el("polyline", {
+          points: pathIds.map((id) => `${byId[id].x},${byId[id].y}`).join(" "),
+          fill: "none", stroke: "#176B52", "stroke-width": 6, "stroke-linecap": "round", "stroke-linejoin": "round",
+        }));
+      }
+      const target = pathIds[pathIds.length - 1];
+      map.nodes.forEach((n) => {
+        const isTarget = n.id === target;
+        svg.append(el("circle", {
+          cx: n.x, cy: n.y, r: isTarget ? 13 : 9, stroke: "#176B52", "stroke-width": 2,
+          fill: isTarget ? "#F4A261" : n.kind === "entrance" ? "#A8C3A0" : "#fff",
+        }));
+        const t = el("text", { x: n.x + 16, y: n.y + 4 });
+        t.textContent = n.label;
+        svg.append(t);
+      });
+      $("#map").replaceChildren(svg);
+    }
+
+    async function showRoute(placementId) {
+      try {
+        const [map, route] = await Promise.all([
+          loadMap(),
+          api(`/api/branches/${state.branchId}/route?placement_id=${placementId}`),
+        ]);
+        drawMap(map, route.path.map((p) => p.id));
+        $("#steps").replaceChildren(...route.steps.map((s) => h("li", { text: s })));
+        $("#routeNote").textContent = route.note;
+        if (innerWidth < 860) $("#mapCard").scrollIntoView({ behavior: "smooth", block: "start" });
+      } catch (e) {
+        $("#routeNote").textContent = e.message;
+      }
+    }
+
+    async function report(placementId) {
+      const note = prompt("What is wrong with this location? Describe it briefly.");
+      if (!note) return;
+      try {
+        const r = await api("/api/reports", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ placement_id: placementId, kind: "other", note }),
+        });
+        alert(r.message);
+      } catch (e) {
+        alert(e.message);
+      }
+    }
+
+    async function init() {
+      const branches = await api("/api/branches");
+      const sel = $("#branch");
+      branches.forEach((b) => sel.append(h("option", { value: b.id, text: `${b.supermarket} · ${b.name} (${b.city})` })));
+      state.branchId = branches[0]?.id;
+      sel.addEventListener("change", () => {
+        state.branchId = Number(sel.value);
+        $("#steps").replaceChildren();
+        $("#routeNote").textContent = "Select Show route on a product to see the way from the entrance.";
+        refresh();
+      });
+      $("#q").addEventListener("input", debounce(runSearch, 250));
+      await refresh();
+    }
+
+    async function refresh() {
+      drawMap(await loadMap());
+      await runSearch();
+    }
+
+    init().catch((e) => { $("#results").replaceChildren(h("div", { class: "card feature", text: "Could not load ShelfSpot: " + e.message })); });
+  </script>
+</body>
+</html>
